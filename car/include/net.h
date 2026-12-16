@@ -2,7 +2,7 @@
 // net = the WiFi link between the car and the base.
 //
 // The big picture:
-//   PC  <--USB cable-->  base (ESP32-C3)  <--WiFi-->  car (ESP32-S3, this code)
+//   PC page  <--USB cable-->  base (ESP32-C3)  <--WiFi LR-->  car (ESP32-S3, this code)
 //
 // - The base makes its own small WiFi network (a "hotspot", like a phone hotspot).
 //   No router and no internet are involved: it is just these two boards.
@@ -33,6 +33,8 @@
 
 // Hotspot name (SSID) and password. Must be exactly the same as in the base code,
 // otherwise the car can never join. WiFi passwords need at least 8 characters.
+// Both sides run ESP Long Range mode only (WiFi.enableLongRange), so a phone or PC can't see
+// the hotspot.
 #define NET_SSID "car-base"
 #define NET_PASS "yourpassword"
 

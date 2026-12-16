@@ -5,26 +5,32 @@
 #include <Arduino.h>
 #include <Ticker.h>            // Ticker = "call this function every X ms" in the background
 #include <driver/pulse_cnt.h>  // ESP32 hardware pulse counter (PCNT)
-
-// Encoder pins (numbers come from pins.h).
+// Encoder pins (from pins.h), index = MotorSide.
 // A wheel counting the wrong way (negative when driving forward)? Swap its A and B here.
-static const uint8_t leftA = PIN_OUT_A2;
-static const uint8_t leftB = PIN_OUT_B2;
-static const uint8_t rightA = PIN_OUT_A1;
-static const uint8_t rightB = PIN_OUT_B1;
+// Motors crossed over (see motor.cpp): the left wheel's encoder comes in on J13 (OUT_A1/B1),
+// the right wheel's on J14 (OUT_A2/B2; that input path reads nothing yet, board fault).
+// Left: A1/B1 in this order counted +92 rpm while the left wheel turned backwards, so this order
+// gives backwards = negative, forward = positive.
+struct EncoderPins {
+  uint8_t a, b;
+};
+static const EncoderPins encPins[2] = {
+    {PIN_OUT_A1, PIN_OUT_B1},  // MOTOR_LEFT
+    {PIN_OUT_A2, PIN_OUT_B2},  // MOTOR_RIGHT, unverified: J14 encoder reads nothing
+};
 
 static const uint32_t RPM_PERIOD_MS = 20;  // recalculate rpm every 20 ms (50 times a second)
 
 // A "handle" is the ESP32's name tag for a hardware counter we set up; we pass it back
-// whenever we want to read or clear that counter. One counter per wheel.
-static pcnt_unit_handle_t leftEnc, rightEnc;
+// whenever we want to read or clear that counter. One counter per wheel (index = MotorSide).
+static pcnt_unit_handle_t enc[2];
 
-static Ticker rpmTicker;             // calls rpmUpdate() every 20 ms
-static int32_t leftLast, rightLast;  // count at the previous rpm update
-static uint32_t lastUs;              // time of the previous rpm update, in microseconds (us)
+static Ticker rpmTicker;  // calls rpmUpdate() every 20 ms
+static int32_t last[2];   // count at the previous rpm update
+static uint32_t lastUs;   // time of the previous rpm update, in microseconds (us)
 
 // Latest rpm. "volatile" = written by the timer task, read by loop(): always read it fresh.
-static volatile float leftRpm, rightRpm;
+static volatile float rpm[2];
 
 // Set up one PCNT counter for one encoder (pins A and B). Returns nullptr if it failed.
 static pcnt_unit_handle_t encoderSetup(uint8_t pinA, uint8_t pinB) {
@@ -85,41 +91,28 @@ static pcnt_unit_handle_t encoderSetup(uint8_t pinA, uint8_t pinB) {
 static void rpmUpdate();  // "this function exists further down", so encodersBegin can use it
 
 void encodersBegin() {
-  leftEnc = encoderSetup(leftA, leftB);
-  rightEnc = encoderSetup(rightA, rightB);
-  if (!leftEnc || !rightEnc) return;  // setup failed: counts stay 0, no rpm
+  for (int s = 0; s < 2; s++) {
+    pinMode(encPins[s].a, INPUT_PULLUP);
+    pinMode(encPins[s].b, INPUT_PULLUP);
+    enc[s] = encoderSetup(encPins[s].a, encPins[s].b);
+    if (!enc[s]) return;  // setup failed: counts stay 0, no rpm
+  }
 
   lastUs = micros();                              // starting time for the first rpm update
   rpmTicker.attach_ms(RPM_PERIOD_MS, rpmUpdate);  // from now on: rpmUpdate() every 20 ms
 }
 
-// Read the counter: total counts since start/reset (including overflows)
+// Read the counter: total counts since start (including overflows)
 int32_t encoderCount(MotorSide side) {
   int value = 0;
-  pcnt_unit_get_count(side == MOTOR_LEFT ? leftEnc : rightEnc, &value);
+  if (enc[side]) pcnt_unit_get_count(enc[side], &value);
   return value;
-}
-
-// Back to 0. Also reset "last count" so the next rpm update does not see a big jump.
-void encoderReset(MotorSide side) {
-  if (side == MOTOR_LEFT) {
-    pcnt_unit_clear_count(leftEnc);
-    leftLast = 0;
-  } else {
-    pcnt_unit_clear_count(rightEnc);
-    rightLast = 0;
-  }
-}
-
-// Wheel turns = counts / counts per turn. Example: 3144 / 2096 = 1.5 turns
-float encoderRevs(MotorSide side) {
-  return encoderCount(side) / ENC_COUNTS_PER_REV;
 }
 
 // Counts in a time span -> rpm.
 //   counts / ENC_COUNTS_PER_REV = wheel turns in that time
 //   60e6 = 60,000,000 us in one minute, so x 60e6 / us = turns per minute
-// Example: 35 counts in 20,000 us -> 35 / 2096 x 60e6 / 20000 = ~50 rpm
+// Example: 70 counts in 20,000 us -> 70 / 4192 x 60e6 / 20000 = ~50 rpm
 static float toRpm(int32_t counts, uint32_t us) {
   return counts / ENC_COUNTS_PER_REV * 60e6f / us;
 }
@@ -127,21 +120,16 @@ static float toRpm(int32_t counts, uint32_t us) {
 // Called by the Ticker every 20 ms, in a background task (core 0), not by loop().
 // Keep it short: no delay, I2C or Serial here, or the other background jobs get stuck.
 static void rpmUpdate() {
-  int32_t left = encoderCount(MOTOR_LEFT);
-  int32_t right = encoderCount(MOTOR_RIGHT);
   uint32_t now = micros();  // measure the real time passed, the Ticker is not exactly 20 ms
-
-  // Speed = counts since last time / time since last time
-  leftRpm = toRpm(left - leftLast, now - lastUs);
-  rightRpm = toRpm(right - rightLast, now - lastUs);
-
-  // Remember for next time
-  leftLast = left;
-  rightLast = right;
+  for (int s = 0; s < 2; s++) {
+    int32_t count = encoderCount((MotorSide)s);
+    rpm[s] = toRpm(count - last[s], now - lastUs);  // counts since last time / time since last time
+    last[s] = count;                                // remember for next time
+  }
   lastUs = now;
 }
 
 // Latest rpm (at most 20 ms old), call any time
 float encoderRpm(MotorSide side) {
-  return side == MOTOR_LEFT ? leftRpm : rightRpm;
+  return rpm[side];
 }

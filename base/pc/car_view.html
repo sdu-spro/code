@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Car view</title>
+<style>
+  body { margin: 0; display: flex; height: 100vh; font: 14px system-ui, sans-serif; background: #16181d; color: #ddd; }
+  #mid { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #wrap { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+  #side { width: 300px; padding: 12px; background: #1e2128; overflow-y: auto; }
+  #front { width: 290px; padding: 12px; background: #1e2128; overflow-y: auto; }
+  .pair { display: flex; gap: 8px; }
+  .lbl { font-size: 12px; color: #9ab; margin-bottom: 3px; }
+  .grid { display: grid; grid-template-columns: repeat(8, 16px); gap: 1px; cursor: pointer; }
+  .grid.old, .sw.old { opacity: 0.35; }
+  .cell { height: 24px; }
+  .scale { display: flex; justify-content: space-between; width: 279px; height: 14px; margin-top: 6px; padding: 0 4px;
+           font-size: 11px; background: linear-gradient(90deg, hsl(0,70%,45%), hsl(60,70%,45%), hsl(120,70%,45%)); }
+  #corners { margin-top: 8px; font-size: 12px; }
+  #sw { display: flex; gap: 4px; }
+  .sw { flex: 1; min-height: 34px; border: 1px solid #555; border-radius: 3px; cursor: pointer; padding: 2px 0;
+        font: 11px/1.3 ui-monospace, monospace; white-space: pre; text-align: center; color: #fff;
+        text-shadow: 0 0 2px #000, 0 0 2px #000; }
+  .hint { margin-top: 12px; font-size: 11px; color: #777; }
+  h3 { margin: 14px 0 4px; font-size: 13px; color: #9ab; }
+  button { margin: 2px 0; padding: 5px 10px; background: #2c313a; color: #ddd; border: 1px solid #444; border-radius: 4px; cursor: pointer; }
+  button:hover { background: #3a404b; }
+  .row { display: flex; justify-content: space-between; padding: 3px 4px; border-radius: 3px; }
+  .row.click { cursor: pointer; }
+  .row.click:hover { background: #2c313a; }
+  .old { color: #666; }
+  #log { font: 12px monospace; white-space: pre-wrap; max-height: 220px; overflow-y: auto; background: #121418; padding: 6px; }
+  #key { font-size: 18px; margin-top: 4px; }
+  button.small { padding: 1px 6px; font-size: 11px; margin-left: 6px; }
+  /* line follower: what it sees and decides */
+  #lf { font-size: 12px; margin-top: 6px; }
+  #lf.old { opacity: 0.4; }
+  #lfState { font-size: 15px; font-weight: bold; margin-bottom: 4px; }
+  .lfbars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .lfbar { text-align: center; font: 11px ui-monospace, monospace; }
+  .lfbar .tube { height: 46px; background: #121418; border: 1px solid #444; border-radius: 3px; position: relative; }
+  .lfbar .fill { position: absolute; left: 0; right: 0; bottom: 0; background: #c44; }
+  .lfbar.on .tube { border-color: #f77; }
+  .lfbar .lim { position: absolute; left: 0; right: 0; border-top: 1px dashed #888; }
+  #lfPos { height: 14px; background: #121418; border: 1px solid #444; border-radius: 3px; position: relative; margin: 6px 0 2px; }
+  #lfPos .mid { position: absolute; left: 50%; top: 0; bottom: 0; border-left: 1px solid #666; }
+  #lfPos .mark { position: absolute; top: 1px; bottom: 1px; width: 8px; margin-left: -4px; background: #fd5; border-radius: 2px; }
+  .lfrow { display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<div id="front">
+  <h3>Front view (as seen from behind the car)</h3>
+  <div class="pair">
+    <div><div class="lbl">tof1 left</div><div class="grid" id="g1"></div></div>
+    <div><div class="lbl">tof2 right</div><div class="grid" id="g2"></div></div>
+  </div>
+  <div class="scale"><span>near</span><span>2 m+</span></div>
+  <div id="corners"></div>
+
+  <h3>Colour row (c1 left .. c4 right)</h3>
+  <div id="sw"></div>
+
+  <div class="hint">middle 2 zone rows (the ones the car sends)<br>hover = mm, click = force read</div>
+</div>
+<div id="mid">
+  <div id="wrap"><canvas id="view"></canvas></div>
+</div>
+<div id="side">
+  <button id="connect">Connect base (COM port)</button>
+  <div id="status">not connected</div>
+
+  <h3>Drive</h3>
+  <div>forward only (reverse disabled on the car)<br>hold W forward, A/D pivot on one wheel<br>W+A, W+D turn in an arc, S stops<br>space stop, X force stop, R release<br>1 remote mode, 2 line follow mode</div>
+  <div id="key">key: -</div>
+
+  <h3>Speed (- / + keys)</h3>
+  <input type="range" id="speed" min="10" max="100" step="5" value="50">
+  <span id="speedVal">50 %</span>
+
+  <h3>Line follow (2)</h3>
+  <div id="lf" class="old">
+    <div id="lfState">not in line follow mode (press 2)</div>
+    <div class="lfbars" id="lfBars"></div>
+    <div id="lfPos"><div class="mid"></div><div class="mark"></div></div>
+    <div class="lfrow"><span>line left</span><span id="lfPosV">pos -</span><span>line right</span></div>
+    <div class="lfrow"><span id="lfSteer">steer -</span><span id="lfWheels">L - R -</span></div>
+    <div class="lfrow"><span id="lfLost">line seen -</span><span id="lfBase">base -</span></div>
+  </div>
+
+  <h3>Compass</h3>
+  <div>heading <span id="hdg">-</span>
+    <button data-m="mi" data-what="compass re-check" class="small">Re-check</button></div>
+
+  <h3>Memory</h3>
+  <label><input type="checkbox" id="showMap" checked> show path and map</label><br>
+  <button id="clearMap">Clear path and map</button>
+
+  <h3>Values (click = force read)</h3>
+  <div id="vals"></div>
+  <button id="readAll">Force read all</button>
+
+  <h3>Log</h3>
+  <div id="log"></div>
+</div>
+
+<script>
+// Feature switched off in the car firmware: keep this the same as there.
+//   MOTOR_CS = MOTOR_CS_ENABLED in Car-Main/include/motor.h (motor current rows in Values)
+const MOTOR_CS = false;
+
+// Car layout: mm from car centre, +x right, +y forward.
+// a = way the ToF faces in degrees: 0 forward, 90 right, -90 left. fov = view angle (deg).
+// ToF layout confirmed on the car (2026-12-13): front pair, two front corners, one at the back.
+// x/y in mm are approximate. tofN = entry N of TOF_BUS in pins.h.
+const CAR_W = 200, CAR_L = 250;  // measured: 200 mm wide, 250 mm long
+const BATT_W = 150, BATT_L = 100;  // battery at the back: 150 mm across, 100 mm along the car
+const TOF = [  // 5 ToFs on J2..J6 (J1 empty)
+  { x: -60,  y: 145, a: 0, fov: 60 },      // tof1 (J2) front, left side
+  { x: 60,   y: 145, a: 0, fov: 60 },      // tof2 (J3) front, right side
+  { x: 100,  y: 145, a: 30, fov: 60 },     // tof3 (J4) front right corner, 30 deg out
+  { x: -100, y: 145, a: -30, fov: 60 },    // tof4 (J5) front left corner, 30 deg out
+  { x: 0,    y: -125, a: 180, fov: 60 },   // tof5 (J6) back
+];
+// 4 colour sensors in one row at the front, looking down (c1 left .. c4 right) = J7 J8 J10 J11.
+// x: gaps 50, 30, 50 mm (as SENSOR_X_MM in linefollow.cpp); all 15 mm behind the front edge.
+const COLOR = [-65, -15, 15, 65].map(x => ({ x, y: CAR_L / 2 - 15 }));
+const OLD_MS = 1000;  // values older than this are grey
+const WHEEL_D = 65;          // wheel diameter (mm), guess: measure yours
+const WHEEL_W = 26;          // wheel width (mm), guess
+const TRACK = CAR_W + WHEEL_W;  // distance between the left and right wheel centres (mm): wheels just outside the body
+const AXLE_Y = 80;           // front axle this far ahead of the centre, back axle as far behind (mm), guess
+// Front wheel drive: rpm and encoders are the front wheels, back wheels roll free.
+const FIT_MM = 300;          // free space ahead needed to say "fits" (mm)
+
+// ToF 8x8 zones: the car sends the middle 2 rows (3 and 4) of every ToF. Flip if obstacles show on the wrong side.
+const ZONE_FLIP = false;         // true = zone column 0 is on the right
+const ZONE_UPSIDE = false;       // true = zone row 0 is the bottom (front view only)
+const ZONE_ROW_FROM = 3;         // first row the car sends, must match ZONE_ROW_FROM in net.cpp
+const ZONE_ROWS = [3, 4];        // rows used for the lane check and map
+const zones = {};                // "z1" -> 64 distances (mm), row by row
+
+const val = {};  // latest value per name ("tof1", "v", ...)
+const at = {};   // when it arrived (ms)
+let zoom = 0.35; // px per mm, mouse wheel changes it (car ~90 px long at start)
+
+// ---- link to the base: USB cable (Web Serial), "Connect base" picks the base's COM port ----
+let port = null, writer = null;
+const enc = new TextEncoder();
+
+function send(text) {
+  if (writer) writer.write(enc.encode(text));
+}
+function forceRead(id) {
+  send('!' + id + '\n');
+  log('> force read ' + id);
+}
+
+document.getElementById('connect').onclick = async () => {
+  if (!('serial' in navigator)) { alert('Use Chrome or Edge (Web Serial)'); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (e) { log('connect failed: ' + e.message); return; }
+  writer = port.writable.getWriter();
+  setStatus('base connected');
+  sendSpeed();  // the car gets this page's remote speed
+  readLoop();
+};
+
+async function readLoop() {
+  const decoder = new TextDecoderStream();
+  port.readable.pipeTo(decoder.writable).catch(() => {});
+  const reader = decoder.readable.getReader();
+  let rest = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += value;
+      const lines = rest.split('\n');
+      rest = lines.pop();
+      for (const l of lines) handleLine(l.trim());
+    }
+  } catch (e) { log('serial: ' + e.message); }
+  writer = null;
+  setStatus('not connected');
+}
+
+// One line from the base: "#..." base status, else a car packet "name:value,..."
+function handleLine(line) {
+  if (!line) return;
+  if (line[0] === '#') {
+    const s = line.replace(/^#\s*/, '');
+    if (s === 'car connected' || s === 'car not connected') setStatus(s);
+    else log('base: ' + s);
+    return;
+  }
+  const now = performance.now(), got = new Set();
+  for (const part of line.split(',')) {
+    const i = part.indexOf(':');
+    if (i < 0) continue;
+    const k = part.slice(0, i), v = part.slice(i + 1);
+    if (k[0] === 'z') {  // "z1": 16 zones = rows 3 and 4, put into a full 8x8 (0 = not sent)
+      const z = new Array(64).fill(0);
+      v.split('/').forEach((d, j) => z[ZONE_ROW_FROM * 8 + j] = Number(d));
+      zones[k] = z;
+    }
+    else val[k] = parseFloat(v);
+    at[k] = now;
+    got.add(k);
+  }
+  if (got.has('lfs')) updateLine();
+  if (got.has('magX')) document.getElementById('hdg').textContent = heading().toFixed(0) + '°';
+  if (got.has('encL')) {  // a data packet: move the car, map what the ToFs see
+    // Data = the car is there. Over USB the base says "car connected" only when the car first
+    // appears, which a page opened later never hears.
+    setStatus('car connected');
+    updatePose();
+    mapHits(got);
+  }
+}
+
+// Command buttons: compass re-check "!mi"
+for (const b of document.querySelectorAll('button[data-m]')) {
+  b.onclick = e => {
+    send('!' + b.dataset.m + '\n');
+    log('> ' + b.dataset.what);
+    e.target.blur();  // so space / keys do not press it again
+  };
+}
+
+// ---- memory: path and map ----
+// World mm: x east, y north, (0,0) = where the car was at start / last clear.
+const ENC_CPR = 4192;    // encoder counts per wheel turn, same as ENC_COUNTS_PER_REV on the car
+const CELL = 50;         // map cell size (mm)
+const MAP_MAX = 3000;    // ToF hits further than this are not mapped (mm)
+const pose = { x: 0, y: 0, h: 0 };  // car position (mm), heading (deg, 0 = north, clockwise)
+const path = [{ x: 0, y: 0 }];      // where the car has been
+const map = new Map();              // "i,j" cell -> number of ToF hits
+let lastEnc = null;
+
+// Move the car by the encoder counts since the last packet.
+// Heading from the compass, or from the wheels when there is no compass.
+function updatePose() {
+  if (val.magX !== undefined) pose.h = heading();
+  if (lastEnc === null) { lastEnc = { l: val.encL, r: val.encR }; return; }
+  const mmPerCount = Math.PI * WHEEL_D / ENC_CPR;
+  const dl = (val.encL - lastEnc.l) * mmPerCount, dr = (val.encR - lastEnc.r) * mmPerCount;
+  lastEnc = { l: val.encL, r: val.encR };
+  if (Math.abs(dl) > 500 || Math.abs(dr) > 500) return;  // car restarted: skip the jump
+  if (val.magX === undefined) pose.h = (pose.h + (dl - dr) / TRACK * 180 / Math.PI + 360) % 360;
+  const ds = (dl + dr) / 2, h = pose.h * Math.PI / 180;
+  pose.x += ds * Math.sin(h);
+  pose.y += ds * Math.cos(h);
+  const last = path[path.length - 1];
+  if (Math.hypot(pose.x - last.x, pose.y - last.y) > 20) {  // a point every 2 cm
+    path.push({ x: pose.x, y: pose.y });
+    if (path.length > 5000) path.shift();
+  }
+}
+
+// Car mm (x right, y forward) -> world mm
+function toWorld(px, py) {
+  const h = pose.h * Math.PI / 180;
+  return { x: pose.x + px * Math.cos(h) + py * Math.sin(h), y: pose.y - px * Math.sin(h) + py * Math.cos(h) };
+}
+function addHit(px, py) {
+  const w = toWorld(px, py);
+  const k = Math.floor(w.x / CELL) + ',' + Math.floor(w.y / CELL);
+  map.set(k, (map.get(k) || 0) + 1);
+}
+
+// ToF zones in this packet -> map (the car sends zones with every ToF reading)
+function mapHits(got) {
+  for (const p of zonePoints()) {
+    if (got.has('z' + (p.i + 1)) && p.d <= MAP_MAX) addHit(p.x, p.y);
+  }
+}
+
+document.getElementById('clearMap').onclick = () => {
+  map.clear();
+  path.length = 0;
+  pose.x = 0; pose.y = 0;
+  path.push({ x: 0, y: 0 });
+};
+
+// ---- keys ----
+// Held W A S D -> one drive key for the car (forward only):
+// w forward, a d pivot on one wheel, q e forward arc left/right; s, z, c (anything with S) stop
+const held = new Set();
+let driveKey = ' ';
+const KEY_NAMES = { ' ': 'stop', w: 'forward', s: 'stop (no reverse)', a: 'pivot left', d: 'pivot right',
+                    q: 'arc left', e: 'arc right', z: 'stop (no reverse)', c: 'stop (no reverse)' };
+
+function sendKey(k) {
+  send(k);
+  document.getElementById('key').textContent = 'key: ' + (KEY_NAMES[k] || k);
+}
+function updateDrive() {
+  const f = held.has('w') && !held.has('s'), b = held.has('s') && !held.has('w');
+  const l = held.has('a') && !held.has('d'), r = held.has('d') && !held.has('a');
+  let k = ' ';
+  if (f) k = l ? 'q' : r ? 'e' : 'w';
+  else if (b) k = l ? 'z' : r ? 'c' : 's';
+  else if (l) k = 'a';
+  else if (r) k = 'd';
+  if (k !== driveKey) { driveKey = k; sendKey(k); }
+}
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === ' ') e.preventDefault();
+  if (e.repeat) return;
+  if ('wasd'.includes(k) && k.length === 1) { held.add(k); updateDrive(); }
+  else if (k === ' ') { held.clear(); driveKey = ' '; sendKey(' '); }
+  else if ('xr12'.includes(k) && k.length === 1) sendKey(k);
+  else if (k === '+' || k === '=') setSpeed(+speedIn.value + 10);
+  else if (k === '-') setSpeed(+speedIn.value - 10);
+});
+addEventListener('keyup', e => {
+  if (held.delete(e.key.toLowerCase())) updateDrive();  // let go = stop or the other key
+});
+addEventListener('blur', () => { held.clear(); updateDrive(); });
+
+// ---- speed ----
+const speedIn = document.getElementById('speed');
+function sendSpeed() { send('!p' + speedIn.value + '\n'); }
+function setSpeed(p) {
+  speedIn.value = Math.max(10, Math.min(100, p));
+  document.getElementById('speedVal').textContent = speedIn.value + ' %';
+  sendSpeed();
+}
+speedIn.oninput = () => setSpeed(+speedIn.value);
+setInterval(() => { if (writer) sendSpeed(); }, 2000);  // keeps the car in step after a reset
+
+// ---- line follow: what the follower sees and decides (lf* fields, line follow mode only) ----
+const LF_STATES = ['FOLLOWING', 'SEARCHING', 'STOPPED', 'SHARP_TURN', 'CORRECTION', 'LOST_LINE', 'ROTATE'];
+const LF_HELP = ['line in the middle, steering', 'no sensor sees it: turning toward where it was',
+  'stopped', 'line only at an outer sensor: pivoting', 'line off centre, steering back',
+  'lost 2 s: sweeping the other way', 'lost 5 s: turning back again'];
+const LF_WHY = ['', ': object in front', ': line lost 8 s'];
+const LF_LIMIT = 0.3;    // LINE_DETECT_LIMIT in linefollow.cpp
+const LF_EDGE = 65 / 15; // outer sensor position (SENSOR_X_MM / 15)
+const lfBars = [1, 2, 3, 4].map(n => {
+  const el = document.createElement('div');
+  el.className = 'lfbar';
+  el.innerHTML = `<div class="tube"><div class="fill"></div><div class="lim" style="bottom:${LF_LIMIT * 100}%"></div></div>` +
+                 `<div>c${n}</div><div class="r">-</div>`;
+  document.getElementById('lfBars').appendChild(el);
+  return el;
+});
+function updateLine() {
+  const s = val.lfs | 0;
+  document.getElementById('lfState').textContent = (LF_STATES[s] || '?') + (LF_WHY[val.lfw | 0] || '');
+  document.getElementById('lfState').title = LF_HELP[s] || '';
+  lfBars.forEach((el, i) => {
+    const n = val['lfn' + (i + 1)] || 0, r = val['lfr' + (i + 1)];
+    el.querySelector('.fill').style.height = (n * 100) + '%';
+    el.classList.toggle('on', n > LF_LIMIT);
+    el.querySelector('.r').textContent = r === undefined ? '-' : 'red ' + r.toFixed(2);
+    el.title = 'red share ' + (r ?? '-') + ', 0 floor .. 1 line: ' + n.toFixed(2);
+  });
+  const p = val.lfp || 0;
+  document.getElementById('lfPos').querySelector('.mark').style.left =
+    (50 + Math.max(-1, Math.min(1, p / LF_EDGE)) * 50) + '%';
+  document.getElementById('lfPosV').textContent = 'pos ' + p.toFixed(2);
+  document.getElementById('lfSteer').textContent = 'steer ' + (val.lfc > 0 ? '+' : '') + (val.lfc | 0);
+  document.getElementById('lfWheels').textContent = 'L ' + (val.lfL | 0) + '  R ' + (val.lfR | 0);
+  document.getElementById('lfLost').textContent = 'line seen ' + (val.lfl < 100 ? 'now' : (val.lfl / 1000).toFixed(1) + ' s ago');
+  document.getElementById('lfBase').textContent = 'base ' + (val.lfb | 0);
+}
+setInterval(() => {  // grey out when the car stops sending it (remote mode, or no data)
+  const old = isOld('lfs');
+  const el = document.getElementById('lf');
+  el.classList.toggle('old', old);
+  if (old) document.getElementById('lfState').textContent = 'not in line follow mode (press 2)';
+}, 300);
+
+// ---- compass ----
+// Up on screen = north. The car sends the calibrated heading (hdg, from include/mag_cal.h).
+const heading = () => val.hdg;
+
+// ---- side panel values ----
+const fmt = (k, unit = '', dec = 0) => val[k] === undefined ? '-' : val[k].toFixed(dec) + unit;
+const isOld = k => !at[k] || performance.now() - at[k] > OLD_MS;
+
+const ROWS = [
+  { label: 'Ahead',     key: 'tof1', text: () => {
+      const d = freeAhead();
+      if (d === undefined) return '-';
+      if (d === Infinity) return 'FITS (clear)';
+      return (d >= FIT_MM ? 'FITS ' : 'BLOCKED ') + Math.round(d) + ' mm';
+    } },
+  { label: 'Position',  key: 'encL', text: () =>
+      (pose.x / 1000).toFixed(2) + ' m E  ' + (pose.y / 1000).toFixed(2) + ' m N' },
+  { label: 'Battery',   cmd: 'i',  key: 'v',    text: () => fmt('v', ' V', 2) + '  ' + fmt('mA', ' mA') },
+  { label: 'Compass',   cmd: 'm',  key: 'magX', text: () => val.magX === undefined ? '-' : heading().toFixed(0) + '°' },
+  ...(MOTOR_CS ? [
+    { label: 'Motor CS L', cmd: 'sl', key: 'csL', text: () => fmt('csL', ' mV') },
+    { label: 'Motor CS R', cmd: 'sr', key: 'csR', text: () => fmt('csR', ' mV') },
+  ] : []),
+  { label: 'Encoder L', key: 'encL', text: () => fmt('encL') + '  ' + fmt('rpmL', ' rpm', 1) },
+  { label: 'Encoder R', key: 'encR', text: () => fmt('encR') + '  ' + fmt('rpmR', ' rpm', 1) },
+  { label: 'WiFi',      key: 'rssi', text: () => fmt('rssi', ' dBm') },
+  { label: 'To base',   key: 'dist', text: () => fmt('dist', ' cm') },
+];
+const valsDiv = document.getElementById('vals');
+for (const r of ROWS) {
+  r.el = document.createElement('div');
+  r.el.className = 'row' + (r.cmd ? ' click' : '');
+  r.el.innerHTML = '<span>' + r.label + '</span><span></span>';
+  if (r.cmd) r.el.onclick = () => forceRead(r.cmd);
+  valsDiv.appendChild(r.el);
+}
+function updatePanel() {
+  for (const r of ROWS) {
+    r.el.lastChild.textContent = r.text();
+    r.el.classList.toggle('old', isOld(r.key));
+  }
+  updateFront();
+}
+
+// What colour sensor n sees, brightest channel = 255 ('#333' = no data)
+function colorFill(n) {
+  const r = val['c' + n + 'r'], g = val['c' + n + 'g'], b = val['c' + n + 'b'];
+  if (r === undefined) return '#333';
+  const m = Math.max(r, g, b, 1);
+  return `rgb(${r / m * 255 | 0},${g / m * 255 | 0},${b / m * 255 | 0})`;
+}
+
+// ---- front view (left panel): tof1/tof2 zones as seen from behind the car ----
+// Distance -> colour: red near .. green at 2 m and more, dark = no target
+const distColor = d => d > 0 ? `hsl(${Math.min(d / 2000, 1) * 120},70%,45%)` : '#222';
+
+const frontCells = [1, 2].map(n => {
+  const grid = document.getElementById('g' + n), cells = [];
+  for (let i = 0; i < 16; i++) {  // only the 2 rows the car sends
+    const r = ZONE_ROW_FROM + Math.floor(i / 8), c = i % 8;  // place on screen
+    const row = ZONE_UPSIDE ? 2 * ZONE_ROW_FROM + 1 - r : r;  // zone row / column for that place
+    const col = ZONE_FLIP ? 7 - c : c;
+    const el = document.createElement('div');
+    el.className = 'cell';
+    el.zone = row * 8 + col;
+    grid.appendChild(el);
+    cells.push(el);
+  }
+  grid.onclick = () => forceRead('t' + n);
+  return cells;
+});
+
+const swatches = COLOR.map((c, i) => {
+  const n = i + 1;
+  const el = document.createElement('div');
+  el.className = 'sw';
+  el.onclick = () => forceRead('c' + n);
+  document.getElementById('sw').appendChild(el);
+  return el;
+});
+
+function updateFront() {
+  frontCells.forEach((cells, i) => {
+    const z = zones['z' + (i + 1)];
+    cells[0].parentNode.classList.toggle('old', isOld('z' + (i + 1)));
+    for (const el of cells) {
+      const d = z ? z[el.zone] : 0;
+      el.style.background = distColor(d);
+      el.title = d > 0 ? d + ' mm' : 'no target';
+    }
+  });
+  swatches.forEach((el, i) => {
+    const n = i + 1;
+    el.style.background = colorFill(n);
+    // C = clear (overall brightness), R G B = the colour channels: raw counts
+    const v = ch => val['c' + n + ch] === undefined ? '-' : val['c' + n + ch];
+    el.textContent = `c${n}\nC ${v('c')}\nR ${v('r')}\nG ${v('g')}\nB ${v('b')}`;
+    el.classList.toggle('old', isOld('c' + n + 'c'));
+  });
+  const tofText = k => val[k] === undefined ? '-' : val[k] > 0 ? val[k] + ' mm' : 'no target';
+  document.getElementById('corners').textContent =
+    'corners: left ' + tofText('tof4') + '   right ' + tofText('tof3');
+}
+
+document.getElementById('readAll').onclick = () => {
+  for (let n = 1; n <= TOF.length; n++) forceRead('t' + n);
+  for (let n = 1; n <= COLOR.length; n++) forceRead('c' + n);
+  ['i', 'm', ...(MOTOR_CS ? ['sl', 'sr'] : [])].forEach(forceRead);
+};
+
+// ---- drawing ----
+const cv = document.getElementById('view');
+const ctx = cv.getContext('2d');
+let W = 0, H = 0;
+
+function resize() {
+  const dpr = devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+
+// Car mm -> screen px (car centre in the middle, front up)
+const sx = x => W / 2 + x * zoom;
+const sy = y => H / 2 - y * zoom;
+
+let rot = 0;  // car heading on screen (rad), 0 = front up = north
+
+// Upright text at a point of the turned car drawing
+function text(s, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-rot);
+  ctx.fillText(s, 0, 0);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  rot = pose.h * Math.PI / 180;
+
+  // North-south / east-west cross through the car centre (does not turn)
+  ctx.strokeStyle = '#323844';
+  ctx.beginPath();
+  ctx.moveTo(0, sy(0)); ctx.lineTo(W, sy(0));
+  ctx.moveTo(sx(0), 0); ctx.lineTo(sx(0), H);
+  ctx.stroke();
+  ctx.fillStyle = '#6a7080';
+  ctx.font = 'bold 13px system-ui';
+  ctx.fillText('N', sx(0) + 5, 16);
+
+  drawMemory();
+
+  // Everything below turns with the car
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(rot);
+  ctx.translate(-W / 2, -H / 2);
+
+  // Distance rings every 500 mm, measured from the car body (sensors sit on its edge)
+  ctx.strokeStyle = '#262a32';
+  ctx.fillStyle = '#4a505c';
+  ctx.font = '11px system-ui';
+  ctx.textAlign = 'center';
+  for (let r = 500; r <= 4000; r += 500) {
+    ctx.beginPath();
+    ctx.roundRect(sx(-CAR_W / 2 - r), sy(CAR_L / 2 + r), (CAR_W + 2 * r) * zoom, (CAR_L + 2 * r) * zoom, r * zoom);
+    ctx.stroke();
+    text(r + ' mm', sx(0), sy(CAR_L / 2 + r) - 3);
+  }
+  ctx.textAlign = 'left';
+
+  // ToF view angles: dashed edges, always shown, label = facing / view angle
+  ctx.setLineDash([6, 6]);
+  ctx.strokeStyle = '#5a6272';
+  ctx.fillStyle = '#7a8292';
+  ctx.font = '11px system-ui';
+  ctx.textAlign = 'center';
+  TOF.forEach(t => {
+    const a = t.a * Math.PI / 180, half = t.fov / 2 * Math.PI / 180, len = 4000 * zoom;
+    ctx.beginPath();
+    ctx.moveTo(sx(t.x) + Math.sin(a - half) * len, sy(t.y) - Math.cos(a - half) * len);
+    ctx.lineTo(sx(t.x), sy(t.y));
+    ctx.lineTo(sx(t.x) + Math.sin(a + half) * len, sy(t.y) - Math.cos(a + half) * len);
+    ctx.stroke();
+    // label in front of the sensor, pushed outward so the two front ones don't overlap
+    text(t.a + '° / ' + t.fov + '°', sx(t.x) + Math.sin(a) * 30 + Math.sign(t.x) * 25, sy(t.y) - Math.cos(a) * 30);
+  });
+  ctx.setLineDash([]);
+  ctx.textAlign = 'left';
+
+  drawFit();
+
+  // ToF cones (0 = no target: no cone, just the text)
+  TOF.forEach((t, i) => {
+    const k = 'tof' + (i + 1), d = val[k];
+    if (d === undefined) return;
+    const a = t.a * Math.PI / 180, half = t.fov / 2 * Math.PI / 180;
+    if (!(d > 0)) {
+      ctx.fillStyle = '#777';
+      ctx.font = '12px system-ui';
+      ctx.textAlign = 'center';
+      text('no target', sx(t.x) + Math.sin(a) * 65, sy(t.y) - Math.cos(a) * 65 + 4);  // past the angle label
+      ctx.textAlign = 'left';
+      return;
+    }
+    const len = d * zoom;
+    const hue = Math.min(d / 1000, 1) * 120;  // red near, green far
+    ctx.fillStyle = isOld(k) ? 'rgba(120,120,120,0.15)' : `hsla(${hue},80%,50%,0.25)`;
+    ctx.strokeStyle = isOld(k) ? '#555' : `hsl(${hue},80%,55%)`;
+    ctx.beginPath();
+    ctx.moveTo(sx(t.x), sy(t.y));
+    ctx.lineTo(sx(t.x) + Math.sin(a - half) * len, sy(t.y) - Math.cos(a - half) * len);
+    ctx.lineTo(sx(t.x) + Math.sin(a + half) * len, sy(t.y) - Math.cos(a + half) * len);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // value at the end of the cone
+    ctx.fillStyle = isOld(k) ? '#777' : '#fff';
+    ctx.font = 'bold 13px system-ui';
+    ctx.textAlign = 'center';
+    text(d + ' mm', sx(t.x) + Math.sin(a) * (len + 14), sy(t.y) - Math.cos(a) * (len + 14) + 4);
+    ctx.textAlign = 'left';
+  });
+
+  // Car box
+  ctx.fillStyle = '#2b3240';
+  ctx.strokeStyle = '#8aa';
+  ctx.lineWidth = 2;
+  ctx.fillRect(sx(-CAR_W / 2), sy(CAR_L / 2), CAR_W * zoom, CAR_L * zoom);
+  ctx.strokeRect(sx(-CAR_W / 2), sy(CAR_L / 2), CAR_W * zoom, CAR_L * zoom);
+  ctx.lineWidth = 1;
+  // battery, against the back edge
+  ctx.fillStyle = '#3a3324';
+  ctx.strokeStyle = '#a93';
+  ctx.fillRect(sx(-BATT_W / 2), sy(-CAR_L / 2 + BATT_L), BATT_W * zoom, BATT_L * zoom);
+  ctx.strokeRect(sx(-BATT_W / 2), sy(-CAR_L / 2 + BATT_L), BATT_W * zoom, BATT_L * zoom);
+  if (BATT_L * zoom >= 20) {
+    ctx.fillStyle = '#a93';
+    ctx.font = '11px system-ui';
+    ctx.textAlign = 'center';
+    text('battery', sx(0), sy(-CAR_L / 2 + BATT_L / 2) + 4);
+    ctx.textAlign = 'left';
+  }
+  // front arrow
+  ctx.fillStyle = '#8aa';
+  ctx.beginPath();
+  ctx.moveTo(sx(0), sy(CAR_L / 2 - 40));
+  ctx.lineTo(sx(-12), sy(CAR_L / 2 - 60));
+  ctx.lineTo(sx(12), sy(CAR_L / 2 - 60));
+  ctx.fill();
+
+  // Wheels, WHEEL_W x WHEEL_D mm, just outside the box. Front = driven (motors, encoders, rpm), back = free.
+  const ww = WHEEL_W, wl = WHEEL_D;
+  for (const side of [-1, 1]) {
+    const x = side * TRACK / 2;
+    // back wheel
+    ctx.fillStyle = '#111';
+    ctx.strokeStyle = '#444';
+    ctx.fillRect(sx(x - ww / 2), sy(-AXLE_Y + wl / 2), ww * zoom, wl * zoom);
+    ctx.strokeRect(sx(x - ww / 2), sy(-AXLE_Y + wl / 2), ww * zoom, wl * zoom);
+    // front wheel
+    ctx.strokeStyle = '#8aa';
+    ctx.fillRect(sx(x - ww / 2), sy(AXLE_Y + wl / 2), ww * zoom, wl * zoom);
+    ctx.strokeRect(sx(x - ww / 2), sy(AXLE_Y + wl / 2), ww * zoom, wl * zoom);
+    ctx.fillStyle = '#ccc';
+    ctx.font = '12px system-ui';
+    ctx.textAlign = side < 0 ? 'right' : 'left';
+    text(fmt(side < 0 ? 'rpmL' : 'rpmR', ' rpm', 1), sx(x + side * (ww / 2 + 8)), sy(AXLE_Y) + 4);
+    ctx.textAlign = 'left';
+  }
+
+  drawPath();
+
+  // Colour sensors: filled with the colour they see
+  COLOR.forEach((c, i) => {
+    const n = i + 1;
+    ctx.fillStyle = colorFill(n);
+    ctx.strokeStyle = isOld('c' + n + 'c') ? '#555' : '#fff';
+    const q = colorSize();  // square size in px, follows the zoom
+    ctx.fillRect(sx(c.x) - q / 2, sy(c.y) - q / 2, q, q);
+    ctx.strokeRect(sx(c.x) - q / 2, sy(c.y) - q / 2, q, q);
+    ctx.fillStyle = '#ccc';
+    ctx.font = '11px system-ui';
+    if (q >= 10) text('c' + n, sx(c.x) - 6, sy(c.y) + q / 2 + 12);  // label only when zoomed in
+  });
+
+  // ToF dots and labels
+  TOF.forEach((t, i) => {
+    const k = 'tof' + (i + 1);
+    ctx.fillStyle = isOld(k) ? '#666' : '#fd5';
+    ctx.beginPath();
+    ctx.arc(sx(t.x), sy(t.y), 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 10px system-ui';
+    ctx.textAlign = 'center';
+    text(i + 1, sx(t.x), sy(t.y) + 4);
+    ctx.textAlign = 'left';
+  });
+
+  ctx.restore();  // back to north-up
+
+  // Compass (top left)
+  if (val.magX !== undefined) {
+    const cx = 50, cy = 50, h = heading() * Math.PI / 180;
+    ctx.strokeStyle = '#444';
+    ctx.beginPath(); ctx.arc(cx, cy, 30, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = isOld('magX') ? '#666' : '#f55';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.sin(h) * 26, cy - Math.cos(h) * 26); ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#ccc';
+    ctx.font = '12px system-ui';
+    ctx.fillText(heading().toFixed(0) + '°', cx - 12, cy + 48);
+  }
+
+  ctx.fillStyle = '#4a505c';
+  ctx.font = '11px system-ui';
+  ctx.fillText('click a sensor = force read · wheel = zoom', 10, H - 10);
+
+  updatePanel();
+  requestAnimationFrame(draw);
+}
+
+// Colour square: 25 mm, 4..18 px on screen
+const colorSize = () => Math.max(4, Math.min(18, 25 * zoom));
+
+// World mm -> screen px (north up, car in the middle, so the map slides under it)
+const wx = x => W / 2 + (x - pose.x) * zoom;
+const wy = y => H / 2 - (y - pose.y) * zoom;
+const showMap = document.getElementById('showMap');
+
+// Map cells (orange, brighter = seen more often) and the path driven (purple)
+function drawMemory() {
+  if (!showMap.checked) return;
+  const s = Math.max(CELL * zoom, 1.5);
+  for (const [k, n] of map) {
+    if (n < 2) continue;  // seen once = probably noise
+    const [i, j] = k.split(',').map(Number);
+    ctx.fillStyle = `rgba(255,170,60,${Math.min(n / 6, 1)})`;
+    ctx.fillRect(wx(i * CELL), wy((j + 1) * CELL), s, s);
+  }
+
+  ctx.strokeStyle = 'rgba(190,120,255,0.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  path.forEach((p, n) => n ? ctx.lineTo(wx(p.x), wy(p.y)) : ctx.moveTo(wx(p.x), wy(p.y)));
+  ctx.lineTo(wx(pose.x), wy(pose.y));
+  ctx.stroke();
+  ctx.lineWidth = 1;
+
+  // start point
+  ctx.fillStyle = '#b8f';
+  ctx.beginPath();
+  ctx.arc(wx(0), wy(0), 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.font = '11px system-ui';
+  ctx.fillText('start', wx(0) + 8, wy(0) + 4);
+}
+
+// Every sent zone of every ToF as a point in car mm {x, y}. Column -> angle across the view.
+function zonePoints() {
+  const pts = [];
+  for (let i = 0; i < TOF.length; i++) {
+    const k = 'z' + (i + 1), z = zones[k], t = TOF[i];
+    if (!z || isOld(k)) continue;
+    for (const row of ZONE_ROWS) {
+      for (let col = 0; col < 8; col++) {
+        const d = z[row * 8 + col];
+        if (!(d > 0)) continue;  // 0 = no target
+        const c = ZONE_FLIP ? 7 - col : col;
+        const ang = (t.a + (c - 3.5) * t.fov / 8) * Math.PI / 180;
+        pts.push({ x: t.x + Math.sin(ang) * d, y: t.y + Math.cos(ang) * d, d, i });
+      }
+    }
+  }
+  return pts;
+}
+
+const inLane = p => Math.abs(p.x) <= CAR_W / 2 && p.y > CAR_L / 2;
+
+// Free space in the car-wide lane ahead (mm). Infinity = nothing in the lane, undefined = no data.
+// A zone or centre value of 0 = the ToF saw nothing there (open space), not "something at 0 mm".
+function freeAhead() {
+  // Fresh zones from a ToF facing forward: the lane is judged from them, no points in it = clear
+  const zonesAhead = TOF.some((t, i) => Math.cos(t.a * Math.PI / 180) > 0 && zones['z' + (i + 1)] && !isOld('z' + (i + 1)));
+  if (zonesAhead) {
+    let free = Infinity;
+    for (const p of zonePoints()) if (inLane(p)) free = Math.min(free, p.y - CAR_L / 2);
+    return free;
+  }
+  // No zones: the front pair's centre values
+  const front = [val.tof1, val.tof2].filter(v => v !== undefined);
+  if (!front.length) return undefined;
+  const seen = front.filter(v => v > 0);
+  return seen.length ? Math.min(...seen) : Infinity;
+}
+
+// Do we fit: car-wide lane straight ahead, filled up to the nearest thing in it.
+// Green = free for FIT_MM or more. Dots = ToF zones, red when in the lane.
+function drawFit() {
+  const front = CAR_L / 2;
+  // lane edges
+  ctx.strokeStyle = '#3a4a5a';
+  ctx.beginPath();
+  ctx.moveTo(sx(-CAR_W / 2), sy(front)); ctx.lineTo(sx(-CAR_W / 2), sy(front + 4000));
+  ctx.moveTo(sx(CAR_W / 2), sy(front));  ctx.lineTo(sx(CAR_W / 2), sy(front + 4000));
+  ctx.stroke();
+
+  // zone dots
+  for (const p of zonePoints()) {
+    ctx.fillStyle = inLane(p) ? '#f55' : '#6a8aa8';
+    ctx.fillRect(sx(p.x) - 2, sy(p.y) - 2, 4, 4);
+  }
+
+  const d = freeAhead();
+  if (d === undefined) return;
+  const fits = d >= FIT_MM;
+  const shown = Math.min(d, 4000);  // Infinity: fill the whole lane
+  ctx.fillStyle = fits ? 'rgba(60,200,90,0.18)' : 'rgba(230,60,60,0.25)';
+  ctx.fillRect(sx(-CAR_W / 2), sy(front + shown), CAR_W * zoom, shown * zoom);
+  if (d === Infinity) return;
+  // wall line where it stops
+  ctx.strokeStyle = fits ? '#3c5' : '#e44';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(sx(-CAR_W / 2), sy(front + d)); ctx.lineTo(sx(CAR_W / 2), sy(front + d));
+  ctx.stroke();
+  ctx.lineWidth = 1;
+}
+
+// Where the car will be: from the wheel rpm, a point every 0.5 s for 3 s.
+// Line = path, tick on each point = way the car faces there.
+function drawPath() {
+  if (val.rpmL === undefined || val.rpmR === undefined) return;
+  const vl = val.rpmL / 60 * Math.PI * WHEEL_D;  // wheel speed (mm/s)
+  const vr = val.rpmR / 60 * Math.PI * WHEEL_D;
+  const v = (vl + vr) / 2;                       // forward speed (mm/s)
+  const w = (vr - vl) / TRACK;                   // turn rate (rad/s), + = left
+  if (Math.abs(v) < 5 && Math.abs(w) < 0.05) return;  // standing still
+
+  // Position after t seconds, car frame (x right, y forward)
+  const pos = t => {
+    if (Math.abs(w) < 1e-3) return { x: 0, y: v * t, h: 0 };
+    const R = v / w, h = w * t;
+    return { x: -R * (1 - Math.cos(h)), y: R * Math.sin(h), h };
+  };
+
+  // Path line, drawn in small steps
+  ctx.strokeStyle = '#4cf';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(sx(0), sy(0));
+  for (let t = 0.05; t <= 3.001; t += 0.05) { const p = pos(t); ctx.lineTo(sx(p.x), sy(p.y)); }
+  ctx.stroke();
+
+  // Point + heading tick every 0.5 s
+  ctx.fillStyle = '#4cf';
+  ctx.font = '11px system-ui';
+  for (let i = 1; i <= 6; i++) {
+    const p = pos(i * 0.5);
+    ctx.beginPath();
+    ctx.arc(sx(p.x), sy(p.y), 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(sx(p.x), sy(p.y));
+    ctx.lineTo(sx(p.x) - Math.sin(p.h) * 18, sy(p.y) - Math.cos(p.h) * 18);
+    ctx.stroke();
+    text((i * 0.5) + ' s', sx(p.x) + 7, sy(p.y) + 4);
+  }
+  ctx.lineWidth = 1;
+}
+
+// Click on a ToF dot or colour square = force read it
+cv.addEventListener('click', e => {
+  const r = cv.getBoundingClientRect();
+  // Mouse point turned back into the car drawing
+  const dx = e.clientX - r.left - W / 2, dy = e.clientY - r.top - H / 2;
+  const mx = W / 2 + dx * Math.cos(rot) + dy * Math.sin(rot);
+  const my = H / 2 - dx * Math.sin(rot) + dy * Math.cos(rot);
+  const near = (x, y, d) => Math.abs(mx - sx(x)) < d && Math.abs(my - sy(y)) < d;
+  TOF.forEach((t, i) => { if (near(t.x, t.y, 12)) forceRead('t' + (i + 1)); });
+  COLOR.forEach((c, i) => { if (near(c.x, c.y, colorSize() / 2 + 2)) forceRead('c' + (i + 1)); });
+});
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom *= e.deltaY < 0 ? 1.1 : 1 / 1.1;
+}, { passive: false });
+
+// ---- misc ----
+function setStatus(s) { document.getElementById('status').textContent = s; }
+function log(s) {
+  const el = document.getElementById('log');
+  el.textContent += new Date().toLocaleTimeString() + ' ' + s + '\n';
+  if (el.textContent.length > 8000) el.textContent = el.textContent.slice(-6000);
+  el.scrollTop = el.scrollHeight;
+}
+
+resize();
+draw();
+</script>
+</body>
+</html>

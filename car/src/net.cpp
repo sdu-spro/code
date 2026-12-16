@@ -8,6 +8,8 @@
 #include "encoder.h"  // encoder counts, rpm
 #include "i2cbus.h"   // sensor values + their "new" flags
 #include "motor.h"    // motor current values + their "new" flags
+#include "linefollow.h"  // what the line follower sees and decides
+#include "remote.h"   // lineFollowMode, forceStop
 
 // A WiFiUDP object is one "mailbox" for UDP messages. We use two:
 static WiFiUDP udp;     // outgoing: sends sensor data to the base
@@ -47,7 +49,11 @@ static void onFtmReport(arduino_event_t *event) {
 }
 
 void netBegin() {
-  WiFi.mode(WIFI_STA);          // be a station = join someone else's network (the base hotspot)
+  // ESP Long Range (LR): Espressif's own WiFi mode, about 4x the range of normal WiFi
+  // but slower (0.25-0.5 Mbit/s, plenty for our ~1 kB packets). The base hotspot is LR too;
+  // both sides must have it on or they can't see each other. Must come before WiFi.mode().
+  WiFi.enableLongRange(true);
+  WiFi.mode(WIFI_STA);         // be a station = join someone else's network (the base hotspot)
   WiFi.setAutoReconnect(true);  // if the link drops, rejoin by itself
   WiFi.onEvent(onFtmReport, ARDUINO_EVENT_WIFI_FTM_REPORT);  // "when an FTM result comes, call onFtmReport"
   WiFi.begin(NET_SSID, NET_PASS);  // start joining; returns at once, joining finishes in the background
@@ -85,18 +91,21 @@ bool netSendData() {
       (long)encoderCount(MOTOR_LEFT), (long)encoderCount(MOTOR_RIGHT),
       encoderRpm(MOTOR_LEFT), encoderRpm(MOTOR_RIGHT), netRssi());
 
+  // Line follow mode: what the follower sees and decides, every packet (",lfs:0,lfp:-1.00,...")
+  if (lineFollowMode && n < (int)sizeof(buf)) n += lineStatus(buf + n, sizeof(buf) - n);
+
   // From here on: each sensor is added only if its "new" flag is set
   // (it was read since the last send). After adding it, the flag is cleared
   // so the same reading is not sent twice.
 
   // Motor current sense, in mV (%lu = unsigned long)
-  if (leftCsNew)  { ADD(",csL:%lu", (unsigned long)leftCsMv);  leftCsNew = false; }
-  if (rightCsNew) { ADD(",csR:%lu", (unsigned long)rightCsMv); rightCsNew = false; }
+  if (motorCsNew[MOTOR_LEFT])  { ADD(",csL:%lu", (unsigned long)motorCsMv[MOTOR_LEFT]);  motorCsNew[MOTOR_LEFT] = false; }
+  if (motorCsNew[MOTOR_RIGHT]) { ADD(",csR:%lu", (unsigned long)motorCsMv[MOTOR_RIGHT]); motorCsNew[MOTOR_RIGHT] = false; }
 
   // ToFs. For ToF 1 this adds e.g. ",tof1:850,z1:900/880/860/850/850/860/880/900/..."
   //   tof1 = the centre distance in mm
   //   z1   = the 16 zones of rows 3 and 4 in mm, separated by '/'
-  for (int i = 0; i < 6; i++) {        // i = 0..5 is ToF 1..6
+  for (int i = 0; i < NUM_TOF; i++) {  // i = 0 is ToF 1
     if (!tofNew[i]) continue;          // not read: skip to the next ToF
     ADD(",tof%d:%d,z%d:", i + 1, tofCentre[i], i + 1);
     for (int z = ZONE_ROW_FROM * 8; z < ZONE_ROW_FROM * 8 + 16; z++) {  // zones 24..39
@@ -106,14 +115,14 @@ bool netSendData() {
   }
 
   // Colour sensors: raw red, green, blue and clear (overall brightness), e.g. ",c1r:120,c1g:200,c1b:90,c1c:410"
-  for (int i = 0; i < 5; i++) {        // i = 0..4 is colour sensor 1..5
+  for (int i = 0; i < NUM_COLOR; i++) {  // i = 0 is colour sensor 1
     if (!colorNew[i]) continue;
     ADD(",c%dr:%u,c%dg:%u,c%db:%u,c%dc:%u", i + 1, colR[i], i + 1, colG[i], i + 1, colB[i], i + 1, colC[i]);
     colorNew[i] = false;
   }
 
   if (inaNew)  { ADD(",v:%.2f,mA:%.0f", busV, busMa); inaNew = false; }                      // battery volts and mA
-  if (magNew)  { ADD(",magX:%.1f,magY:%.1f,magZ:%.1f", magX, magY, magZ); magNew = false; }  // compass, in uT
+  if (magNew)  { ADD(",magX:%.1f,magY:%.1f,magZ:%.1f,hdg:%.1f", magX, magY, magZ, magHeading); magNew = false; }  // compass, in uT
   if (distNew) { ADD(",dist:%ld", (long)netDistCm); distNew = false; }                       // FTM distance, cm
 
   // Send it: open a packet to the base's data port, put the text in, send.
@@ -126,9 +135,9 @@ bool netSendData() {
 
 bool netSendNew() {
   // Is any "new" flag set? (|= means "becomes true if either is true")
-  bool any = leftCsNew || rightCsNew || inaNew || magNew || distNew;
-  for (int i = 0; i < 6; i++) any |= tofNew[i];
-  for (int i = 0; i < 5; i++) any |= colorNew[i];
+  bool any = motorCsNew[MOTOR_LEFT] || motorCsNew[MOTOR_RIGHT] || inaNew || magNew || distNew;
+  for (int i = 0; i < NUM_TOF; i++) any |= tofNew[i];
+  for (int i = 0; i < NUM_COLOR; i++) any |= colorNew[i];
   // Nothing new = no packet at all. "&&" only calls netSendData() if any is true.
   return any && netSendData();
 }
@@ -146,6 +155,7 @@ int netReadCommand(char *buf, int size) {
   buf[len] = '\0';
   return len;
 }
+
 
 void netFtmStart() {
   if (!netConnected()) return;  // FTM needs to be joined to the base

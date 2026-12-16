@@ -31,27 +31,21 @@
 
 #include "pins.h"
 
-// Call once in setup(), after pinsBegin(). Sets both counters to 0, starts counting
-// and starts the 20 ms rpm timer.
+// Call once in setup(). Sets the encoder pins to INPUT_PULLUP, both counters to 0, starts
+// counting and starts the 20 ms rpm timer.
 void encodersBegin();
 
 // How many counts make one full turn of the wheel.
 // FIT0185 motor: 16 counts per motor turn x 131:1 gearbox (the motor turns 131 times
-// for 1 wheel turn) = 2096 counts per wheel turn.
+// for 1 wheel turn) = 2096 counts per wheel turn on paper, but on the car the right
+// wheel showed double its real speed with 2096, so it is 4192 (x4 counting of 32 edges).
 // Check it: mark the wheel, turn it exactly once by hand, look at encL/encR on the PC.
-//   ~2096 = correct.  ~8384 (4x more) = set this to 8384.  Negative = see encoder.cpp.
-constexpr float ENC_COUNTS_PER_REV = 2096.0f;
+// Also change ENC_CPR in BASE/pc/car_view.html (position on the map).
+constexpr float ENC_COUNTS_PER_REV = 4192.0f;
 
-// Total counts since start (or since encoderReset). + = forward, - = backward.
-// Example: 4192 = the wheel turned forward 2 full turns.
+// Total counts since start. + = forward, - = backward.
+// Example: 8384 = the wheel turned forward 2 full turns.
 int32_t encoderCount(MotorSide side);
-
-// Set that wheel's count back to 0 (e.g. "start measuring a distance from here").
-void encoderReset(MotorSide side);
-
-// Wheel turns since start/reset, e.g. 2.5 = two and a half turns.
-// Distance driven = turns x wheel circumference (pi x wheel diameter).
-float encoderRevs(MotorSide side);
 
 // Current wheel speed in rpm, + = forward, - = backward.
 // Recalculated every 20 ms in the background, so it is always fresh: call any time.
